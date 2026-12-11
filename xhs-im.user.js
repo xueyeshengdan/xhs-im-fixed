@@ -7,6 +7,8 @@
 // @match        https://www.xiaohongshu.com/*
 // @match        https://xiaohongshu.com/*
 // @icon         https://www.xiaohongshu.com/favicon.ico
+// @updateURL    https://raw.githubusercontent.com/xueyeshengdan/xhs-im-fixed/main/xhs-im.user.js
+// @downloadURL  https://raw.githubusercontent.com/xueyeshengdan/xhs-im-fixed/main/xhs-im.user.js
 // @grant        unsafeWindow
 // @run-at       document-start
 // ==/UserScript==
