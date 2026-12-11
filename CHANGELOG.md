@@ -1,0 +1,60 @@
+# 更新记录
+
+基线：上游 `czm15053/linuxdo-idea-ui` 的 `xhs/xhs-im.user.js` v0.1.0。
+
+## 0.1.5
+
+修复「下滑加载更多评论后，评论显示错位 / 滚动条上滑」。
+
+- 新增 `replyKeyOf()` / `mergeRepliesStable()`：已有评论按 key 保持原顺序与原位置，仅用新数据补字段；本次采集到的新评论按相对顺序追加到末尾
+- `applyCommentBatch()` 改用稳定合并，并重写「是否有实质变化」判定（新增评论、头像补齐、文本变化才重建），避免无谓的 `innerHTML` 全量重建
+- 「展开全部评论」与 `syncDetailDrawer()` 兜底渲染里两处直接 `replies = ...` 赋值也改走稳定合并
+- `CSS_CORE_EXTRA` 从 `overflow-anchor: none` 改回 `auto`，恢复浏览器原生 scroll anchoring 来补偿图片/字体加载导致的高度变化
+- 新增 `saveCommentDiag()`：每次 `renderDetailThread()` 落盘 `localStorage['xhs-im-comment-diag']`（最多 25 条），记录 `stable` / `sameNote` / `beforeTop` → `afterTop` / `beforeN` → `afterN` / `head` / `anchor`
+
+实测：全量重排场景从 0.1.4 的 `scrollTop 1609 → 906`、评论序列交错，变为 `1609 → 1609` 且前 20 条顺序完全不变。
+
+## 0.1.4
+
+尝试修复评论加载后的位置漂移。
+
+- 新增 `captureDetailAnchor()` / `restoreDetailAnchor()`：按「视口里第一条可见评论 + 视口内偏移」恢复位置，而不是按 `scrollTop` 数值；分 6 次延迟校正
+- `detailAnchorGuardUntil`：重建派发 scroll 事件期间屏蔽 `pageMoreComments()`，避免加载→重建→再加载抖动；用户在此期间主动滚动时让位
+- `renderDetailThread()` 用 `sameNote`（`pinKey` 与 `dataset.pinId` 一致）区分同笔记更新与新笔记打开
+- 当时把 `.im-detail-body` 设为 `overflow-anchor: none`
+
+后来在真实使用中确认不够：锚点只保证单条评论回到原位，列表整体重排仍会造成错位，且关闭原生锚定是帮倒忙。0.1.5 从数据层根治。
+
+## 0.1.3
+
+修复 0.1.2 之后「不假点赞了，但赞点不上」。
+
+- 触发顺序改回原生 `btn.click()` 优先 → 完整 pointer/mouse 事件序列（从最内层叶子派发，一次冒泡经过整条链）→ Vue 组件方法（扫描 `proxy` / `exposed` / `type.methods` / 所有 `on*`，支持多种参数形态）
+- 按钮候选从 1 个扩到最多 8 个（详情容器 / 弹层 / 原生 feed 卡片 / 全文档兜底），逐个尝试
+- 全量写请求审计：fetch / XHR / sendBeacon 在请求发出时即记为 pending，响应后结算；接口识别放宽为按动作词匹配，另有 `netFallback` 兜底
+- 一旦检测到任何请求发出就停止继续派发，杜绝重复触发把 like 抵消成 dislike；失败上限 7 秒
+- 失败时把完整诊断写入 `localStorage['xhs-im-diag']`
+
+0.1.2 的三个叠加问题：把能用的 `btn.click()` 换成了自定义事件序列；审计只认固定接口路径（请求成功发出也会被判「没请求」）；多目标连续派发、每个只等 360ms，签名计算慢时重复点赞互相抵消。
+
+## 0.1.2
+
+修复点赞假成功：点击后 UI 立即变红心并提示「已点赞」，但退出详情再进来状态就丢、手机同账号看不到。
+
+- `toggleLike` / `toggleRetweet` / `toggleFollowOnProfile` 改写为以服务端响应为准
+- 新增 `installActionCapture()`：被动拦截 fetch / XHR 的写操作，解析响应判定成败
+- 移除伪造成功状态的 `liked: isNowLiked !== wasLiked ? isNowLiked : !wasLiked`
+- 新增 `saveActionState()` / `applyActionState()`：把已确认的状态写回数据模型，避免退出重进被重新采集的原生状态覆盖
+- 乐观 UI 改为「提交中…」，失败回滚并展示服务端原因
+- 加入重复点击 / pending 防护
+
+## 0.1.1
+
+修复「推荐瀑布流点进帖子，点返回不回到进入前的位置，直接回到顶部」。
+
+- 进帖前按路由 key 保存 `scrollTop`，持久化到 sessionStorage（15 分钟过期、最多 8 个 key）
+- 返回 feed 时带重试恢复（最多 80 次 × 150ms）；内容高度不够就驱动 `loadMoreFeed()` 回填
+- 修复 `seen` 集合与 DOM 脱钩：DOM 元素被清掉后 id 仍在 `seen` 里，`syncChatMessages` 会跳过重建导致 feed 变空；现在元素不存在时从 `seen` 移除
+- `resetChatMessages()` 后挂恢复、bootstrap 时读 sessionStorage（覆盖整页重载路径）
+- 点刷新 / 切会话时主动清除保存，避免和「主动回顶部」打架
+- `clickNativeNoteCard` 加重复 `pushState` 守卫：直接打开 note URL 时会压入同 URL 的重复历史条目，导致 `back()` 先落在重复条目上，表现为「点返回没反应」
