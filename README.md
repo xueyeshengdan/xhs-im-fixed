@@ -23,7 +23,11 @@
 
 需要 Chrome / Edge / Firefox 上的 [Tampermonkey](https://www.tampermonkey.net/)（或其它用户脚本管理器）。
 
-直接打开本仓库的 `xhs-im.user.js` raw 链接，Tampermonkey 会弹出安装/更新确认页。若之前装过上游版本，因 `@namespace` 相同会识别为**更新**而不是新装，不会产生两份并存。
+**安装 / 更新就点这个链接：**
+
+https://raw.githubusercontent.com/xueyeshengdan/xhs-im-fixed/main/xhs-im.user.js
+
+Tampermonkey 会弹出安装/更新确认页。装过上游版本也会识别为更新，不会出现两份并存。
 
 > 更新脚本后请 **刷新小红书页面**（Cmd+R）：用户脚本更新不会作用于已加载的页面。
 
