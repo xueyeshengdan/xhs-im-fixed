@@ -2,6 +2,15 @@
 
 基线：上游 `czm15053/linuxdo-idea-ui` 的 `xhs/xhs-im.user.js` v0.1.0。
 
+## 0.1.6
+
+修复「隐藏媒体：纯文本摸鱼模式」把飞书皮肤中栏会话头像一起隐藏。
+
+- 根因：`CSS_CORE_EXTRA` 的 `im-hide-media` 规则里混入了 `.im-conv-avatar img` 与 `.im-msg-avatar img`，而 `im-hide-media` 挂在 `<html>` 上全局生效，没有区分「小红书内容媒体」与「IM 皮肤 UI 装饰头像」。用 `<img>` 的头像和群组九宫格头像被 `display: none !important`，文字/格子 mask 头像（`<span>`）不受影响，所以表现为「部分群组、人的头像消失」。
+- 隐藏规则统一限定在 `.im-chat-panel`（右栏内容区 + 详情抽屉）作用域内，中栏/左栏不再受影响；移除两条头像隐藏规则。
+- 新增显式保护规则：摸鱼模式下 `.im-conv-avatar img` / `.im-msg-avatar img` / `.im-chat-avatar img` / `.im-rail-avatar img` / `.im-rail-me-ava img` / `.im-thread-pin-avatar img` 强制 `display: block !important`。
+- 验证：Playwright 加载真实脚本 + 真实按钮，5 类头像探针在开启后全部保持显示，7 类内容媒体探针全部隐藏，关闭后全部恢复；旧版同样用例可稳定复现 FAIL。
+
 ## 0.1.5
 
 修复「下滑加载更多评论后，评论显示错位 / 滚动条上滑」。

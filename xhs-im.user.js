@@ -2,7 +2,7 @@
 // @name         小红书 · IM 三合一样式（钉钉 / 飞书 / 企业微信）
 // @namespace    https://github.com/linuxdo-community/xhs-im
 // @author       linuxdo
-// @version      0.1.5
+// @version      0.1.6
 // @description  一套脚本三种 IM 皮肤：钉钉 / 飞书 / 企业微信，把小红书换成三栏 IM 办公聊天壳。只换皮不碰数据：中栏笔记列表（推荐/搜索/频道）＋ 右栏笔记详情与树状评论收成聊天抽屉，点赞/收藏/关注走原生代理。支持纯文本摸鱼模式、深浅色跟随、百家姓脱敏、皮肤一键切换。
 // @match        https://www.xiaohongshu.com/*
 // @match        https://xiaohongshu.com/*
@@ -6563,20 +6563,30 @@ html.im-theme .im-titlebar { z-index: 9000 !important; }
 html.im-theme .xim-skin-menu { z-index: 9500 !important; }
 html.im-theme .im-lightbox { z-index: 99999 !important; }
 
-/* 纯文本摸鱼模式：隐藏所有缩略图、封面图、画廊、消息图、评论图与视频封面 */
-html.im-theme.im-hide-media .im-msg-thumb,
-html.im-theme.im-hide-media .im-detail-gallery,
-html.im-theme.im-hide-media .im-detail-video,
-html.im-theme.im-hide-media .im-thread-pin-photos,
-html.im-theme.im-hide-media .im-msg-photos,
-html.im-theme.im-hide-media .im-photo,
-html.im-theme.im-hide-media .im-video,
-html.im-theme.im-hide-media .im-quote-video,
-html.im-theme.im-hide-media .im-msg-bubble img,
-html.im-theme.im-hide-media .im-tw-body img,
-html.im-theme.im-hide-media .im-conv-avatar img,
-html.im-theme.im-hide-media .im-msg-avatar img {
+/* 纯文本摸鱼模式：只隐藏右栏内容区的小红书媒体（缩略图、封面图、画廊、消息图、正文图、视频封面）。
+   IM 皮肤自身的头像属于 UI 装饰，不能跟着一起隐藏（im-hide-media 挂在 html 上，早前无条件全局命中，
+   导致会话列表里用 img / 群组九宫格 img 的头像一起消失，只有文字/格子头像还在，看起来像「部分头像被隐藏」）。 */
+html.im-theme.im-hide-media .im-chat-panel .im-msg-thumb,
+html.im-theme.im-hide-media .im-chat-panel .im-detail-gallery,
+html.im-theme.im-hide-media .im-chat-panel .im-detail-video,
+html.im-theme.im-hide-media .im-chat-panel .im-thread-pin-photos,
+html.im-theme.im-hide-media .im-chat-panel .im-msg-photos,
+html.im-theme.im-hide-media .im-chat-panel .im-photo,
+html.im-theme.im-hide-media .im-chat-panel .im-video,
+html.im-theme.im-hide-media .im-chat-panel .im-quote-video,
+html.im-theme.im-hide-media .im-chat-panel .im-msg-bubble img,
+html.im-theme.im-hide-media .im-chat-panel .im-tw-body img {
   display: none !important;
+}
+
+/* 显式保护：摸鱼模式下所有 IM 头像保持显示，含中栏会话头像、群组网格头像、消息与头部头像 */
+html.im-theme.im-hide-media .im-conv-avatar img,
+html.im-theme.im-hide-media .im-msg-avatar img,
+html.im-theme.im-hide-media .im-chat-avatar img,
+html.im-theme.im-hide-media .im-rail-avatar img,
+html.im-theme.im-hide-media .im-rail-me-ava img,
+html.im-theme.im-hide-media .im-thread-pin-avatar img {
+  display: block !important;
 }
 
 /* 头部当前用户头像（企微/飞书）：强制约束尺寸，防止头像图片溢出爆格 */
@@ -12467,7 +12477,7 @@ ${pin.text || "无"}
     document.title = `${name} - ${skin.label}`;
   }
   function run() {
-    const version = "0.1.5";
+    const version = "0.1.6";
     console.info(`[xhs-im] v${version} loaded, skin=${currentSkinId()}`);
     installSearchCapture();
     installActionCapture();
