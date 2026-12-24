@@ -2,7 +2,7 @@
 // @name         小红书 · IM 三合一样式（钉钉 / 飞书 / 企业微信）
 // @namespace    https://github.com/linuxdo-community/xhs-im
 // @author       linuxdo
-// @version      0.1.6
+// @version      0.1.7
 // @description  一套脚本三种 IM 皮肤：钉钉 / 飞书 / 企业微信，把小红书换成三栏 IM 办公聊天壳。只换皮不碰数据：中栏笔记列表（推荐/搜索/频道）＋ 右栏笔记详情与树状评论收成聊天抽屉，点赞/收藏/关注走原生代理。支持纯文本摸鱼模式、深浅色跟随、百家姓脱敏、皮肤一键切换。
 // @match        https://www.xiaohongshu.com/*
 // @match        https://xiaohongshu.com/*
@@ -3998,6 +3998,10 @@ html.im-theme {
 `;
   const CSS_CORE_EXTRA = String.raw`/* 评论批次只做稳定顺序追加，交给浏览器原生 scroll anchoring 补偿图片/字体导致的高度变化 */
 html.im-theme .im-detail-body { overflow-anchor: auto; }
+
+/* 从帖子返回瀑布流、位置尚未校准前短暂遮蔽内容（visibility 不改变布局与 scrollHeight），
+   避免用户先看到瀑布流顶部、过一会再「跳」回进入帖子前的位置 */
+html.im-theme .im-feed-col.xim-feed-restoring { visibility: hidden; }
 
 .im-nav2-cat-dot {
 width: 10px; height: 10px; border-radius: 3px;
@@ -10808,34 +10812,145 @@ ${pin.text || "无"}
     }
     persistFeedScrollSaves();
   }
-  function tryRestoreFeedScroll(key, keep) {
+  // 0.1.7：旧实现是 150ms 轮询、等 feed 内容攒够高度才一次性设 scrollTop，
+  // 于是返回帖子时会先看到瀑布流顶部，过一会再「跳」回进入前的位置。现在改成：
+  //   1) 点返回、路由未变之前先预置 scrollTop（presetFeedScrollForBack）；
+  //   2) 恢复未完成期间给容器加 xim-feed-restoring 遮蔽内容（visibility 不影响布局/滚动高度）；
+  //   3) 内容一变化就立刻校准，并主动补齐 feed，不再等 200ms observer / 700ms feedSync；
+  //   4) 单一控制器（restoreSeq）避免多条恢复循环并发抢 scrollTop。
+  let restoreSeq = 0;
+  let restoreAbort = null;
+  let pendingFeedRestore = null;
+  function setPendingFeedRestore(key, keep) {
     if (!key || key === "note") return;
-    if (routeKind() === "note") return;
+    pendingFeedRestore = { key, keep: !!keep };
+  }
+  function consumePendingFeedRestore() {
+    if (!pendingFeedRestore) return;
+    const { key, keep } = pendingFeedRestore;
+    if (routeKind() === "note" || !document.querySelector(".im-feed-col")) return;
+    pendingFeedRestore = null;
+    beginFeedRestore(key, keep);
+  }
+  function presetFeedScrollForBack(prevUrl) {
+    try {
+      const s = feedScrollSaves[feedScrollKeyOf(prevUrl || "/")];
+      if (!s || Date.now() - s.ts > 9e5) return;
+      const f = document.querySelector(".im-feed-col");
+      if (!f) return;
+      f.scrollTop = s.top;
+      f.classList.add("xim-feed-restoring");
+      // 兜底：若恢复控制器因异常没启动，也不能一直把内容藏着；控制器在跑时交给它揭开
+      window.setTimeout(() => {
+        if (restoreAbort) return;
+        const cur = document.querySelector(".im-feed-col");
+        if (cur) cur.classList.remove("xim-feed-restoring");
+      }, 1600);
+    } catch {
+    }
+  }
+  function beginFeedRestore(key, keep) {
+    if (!key || key === "note" || routeKind() === "note") return;
     const s = feedScrollSaves[key];
     if (!s || Date.now() - s.ts > 9e5) return;
     const target = s.top;
-    let tries = 0;
-    const tick = () => {
-      if (routeKind() === "note") return;
-      if (document.querySelector(".im-detail-view.is-open")) return;
+    if (restoreAbort) {
+      restoreAbort();
+      restoreAbort = null;
+    }
+    const seq = ++restoreSeq;
+    const cancelEvents = ["wheel", "touchstart", "keydown"];
+    let done = false, tries = 0, waits = 0, timer = 0, mo = null, moKick = 0, hardStop = 0, scheduled = false;
+    const unschedule = () => {
+      if (timer) clearTimeout(timer);
+      timer = 0;
+      scheduled = false;
+    };
+    const schedule = (ms) => {
+      if (scheduled || done) return;
+      scheduled = true;
+      timer = window.setTimeout(() => {
+        scheduled = false;
+        timer = 0;
+        tick();
+      }, ms);
+    };
+    const cleanup = () => {
+      done = true;
+      unschedule();
+      if (mo) { mo.disconnect(); mo = null; }
+      if (moKick) clearTimeout(moKick);
+      if (hardStop) clearTimeout(hardStop);
+      cancelEvents.forEach((ev) => window.removeEventListener(ev, onUserInput, true));
       const f = document.querySelector(".im-feed-col");
-      if (!f || tries > 80) return;
-      if (f.scrollHeight - f.clientHeight >= target - 8) {
-        f.scrollTop = target;
-        if (Math.abs(f.scrollTop - target) < 16) {
-          if (!keep) {
-            delete feedScrollSaves[key];
-            persistFeedScrollSaves();
-          }
-          return;
+      if (f) f.classList.remove("xim-feed-restoring");
+      if (restoreAbort === cleanup) restoreAbort = null;
+    };
+    const finish = (ok) => {
+      if (done) return;
+      cleanup();
+      if (ok && !keep) {
+        delete feedScrollSaves[key];
+        persistFeedScrollSaves();
+      }
+    };
+    function onUserInput(e) {
+      // 用户自己滚动/触摸/按键即放弃恢复，避免和用户抢滚动条；脚本合成的事件忽略
+      if (e && e.isTrusted === false) return;
+      finish(false);
+    }
+    function onDomChange() {
+      if (done || seq !== restoreSeq || moKick) return;
+      moKick = window.setTimeout(() => {
+        moKick = 0;
+        if (!done && seq === restoreSeq) {
+          unschedule();
+          tick();
         }
-      } else if (tries % 3 === 0) {
+      }, 16);
+    }
+    function tick() {
+      if (done || seq !== restoreSeq) return;
+      if (routeKind() === "note" || document.querySelector(".im-detail-view.is-open")) { finish(false); return; }
+      const f = document.querySelector(".im-feed-col");
+      if (!f || tries > 200) { finish(false); return; }
+      f.classList.add("xim-feed-restoring");
+      if (f.scrollTop !== target) f.scrollTop = target; // 高度不足时也会被 clamp 到当前最靠下处
+      const maxTop = f.scrollHeight - f.clientHeight;
+      if (maxTop >= target - 8 && Math.abs(f.scrollTop - target) < 16) { finish(true); return; }
+      if (maxTop < target - 8) {
         loadMoreFeed();
+        // 同步把新抓到的原生条目渲染进 im-feed-col，期间断开 observer 防止自激
+        if (mo) mo.disconnect();
+        try { syncChatMessages(); } catch { }
+        if (mo) {
+          try { mo.observe(f, { childList: true, subtree: true }); } catch { }
+        }
       }
       tries++;
-      setTimeout(tick, 150);
-    };
-    tick();
+      schedule(tries < 16 ? 0 : 50);
+    }
+    function start() {
+      if (done || seq !== restoreSeq) return;
+      const f = document.querySelector(".im-feed-col");
+      if (!f) {
+        if (waits++ > 40) { finish(false); return; }
+        timer = window.setTimeout(start, 50);
+        return;
+      }
+      timer = 0;
+      try {
+        mo = new MutationObserver(onDomChange);
+        mo.observe(f, { childList: true, subtree: true });
+      } catch {
+      }
+      cancelEvents.forEach((ev) => window.addEventListener(ev, onUserInput, true));
+      hardStop = window.setTimeout(() => finish(false), 4000);
+      f.classList.add("xim-feed-restoring");
+      tick();
+    }
+    restoreAbort = cleanup;
+    start();
   }
   // 评论采集结果按 Map 合并而来，fromState 优先、fromDom 追加，批次之间整体顺序可能完全不同。
   // 直接替换 detail.replies 会让 renderDetailThread 全量重建时把用户正在看的评论挪到别处（评论错位/滚动条上滑）。
@@ -11764,6 +11879,7 @@ ${pin.text || "无"}
     const onNoteUrl = /\/(?:explore|search_result|discovery\/item)\/[a-f0-9]+/.test(location.pathname);
     closeDetailDrawer();
     if (onNoteUrl) {
+      presetFeedScrollForBack(detailPrevUrl);
       if (detailPrevUrl) {
         try {
           history.replaceState(null, "", detailPrevUrl);
@@ -11941,7 +12057,7 @@ ${pin.text || "无"}
     if (feed) feed.innerHTML = "";
     syncChatMessages();
     if (routeKind() !== "note") {
-      window.setTimeout(() => tryRestoreFeedScroll(feedScrollKeyOf(location.pathname + location.search)), 200);
+      beginFeedRestore(feedScrollKeyOf(location.pathname + location.search), false);
     }
   }
   function clearFeedScrollSave(key) {
@@ -12477,7 +12593,7 @@ ${pin.text || "无"}
     document.title = `${name} - ${skin.label}`;
   }
   function run() {
-    const version = "0.1.6";
+    const version = "0.1.7";
     console.info(`[xhs-im] v${version} loaded, skin=${currentSkinId()}`);
     installSearchCapture();
     installActionCapture();
@@ -12543,7 +12659,7 @@ ${pin.text || "无"}
           saveFeedScroll(feedScrollKeyOf(prev || pathKey));
         }
         if (prevKind === "note" && nextKind !== "note") {
-          tryRestoreFeedScroll(feedScrollKeyOf(pathKey), true);
+          setPendingFeedRestore(feedScrollKeyOf(pathKey), true);
         }
         if (prevKind !== "note" && nextKind !== "note" && prevKind !== "status" && nextKind !== "status") {
           resetChatMessages();
@@ -12554,6 +12670,7 @@ ${pin.text || "无"}
       ensureChatPanel();
       syncChatMessages();
       syncTitle();
+      consumePendingFeedRestore();
     }
     onColorThemeChange(() => {
       if (getViewMode() !== "im") return;
@@ -12574,9 +12691,12 @@ ${pin.text || "无"}
       }
       requestAnimationFrame(scheduleApply);
       patchHistory(scheduleApply);
-      const bootSave = feedScrollSaves[feedScrollKeyOf(location.pathname + location.search)];
+      const bootKey = feedScrollKeyOf(location.pathname + location.search);
+      const bootSave = feedScrollSaves[bootKey];
       if (bootSave && Date.now() - bootSave.ts < 9e5 && routeKind() !== "note") {
-        setTimeout(() => tryRestoreFeedScroll(feedScrollKeyOf(location.pathname + location.search)), 800);
+        setPendingFeedRestore(bootKey, true);
+        // 不设 800ms 延迟：容器一旦出现（beginFeedRestore 内部最多等 2s）立刻开始校准
+        requestAnimationFrame(consumePendingFeedRestore);
       }
       let moTimer = 0;
       const mo = new MutationObserver(() => {

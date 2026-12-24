@@ -2,6 +2,17 @@
 
 基线：上游 `czm15053/linuxdo-idea-ui` 的 `xhs/xhs-im.user.js` v0.1.0。
 
+## 0.1.7
+
+修复「从帖子返回瀑布流时先跳到顶部、过一会才跳回进入前位置」的延迟与可见跳变。
+
+- 根因：0.1.1 的 `tryRestoreFeedScroll()` 是 150ms 定时轮询，只有等 `scrollHeight` 攒够高度才一次性设 `scrollTop`；期间容器被清空/重建后显示的是瀑布流顶部。内容不足时还要靠 `loadMoreFeed()`（400ms 节流）和 `scheduleFeedSync()`（700ms 防抖）分多轮补齐，于是出现「先到顶 → 等一会 → 明显一跳」。
+- 新增 `presetFeedScrollForBack()`：点击详情返回按钮、路由尚未变化时，DOM 仍完整，直接把 `scrollTop` 预置回保存值，多数场景零等待。
+- 新增 `xim-feed-restoring` 遮罩（`visibility: hidden`，不影响布局与 `scrollHeight`）：恢复未完成前不展示顶部内容，完成/超时/用户主动滚动时立即揭开。
+- 用单一恢复控制器 `beginFeedRestore()` 取代轮询：`restoreSeq` 取消旧循环避免并发抢滚动条，MutationObserver + 首轮 0ms 调度在内容一就绪就校准，内容不足时同步调用 `syncChatMessages()` 主动补渲染；`wheel` / `touchstart` / `keydown` 让用户随时接管滚动条，4 秒硬上限兜底。
+- `applyTheme` 的返回分支与 `bootstrap` 改为统一的 `setPendingFeedRestore()` / `consumePendingFeedRestore()`，去掉 `resetChatMessages` 的 200ms 和 bootstrap 的 800ms 固定延迟。
+- 验证：新增 `test-restore-latency.js`，逐帧采样返回后的 `scrollTop` 与遮罩状态。0.1.6 在「feed 重建为 15 条」「加载被拖慢」两个场景出现可见顶部帧与跳变（1/3 通过），0.1.7 三个场景均无可见顶部帧、无跳变（3/3 通过）；既有回归滚动 3/3、点赞 9/9、评论 5/5、隐藏媒体 3/3 全部通过。
+
 ## 0.1.6
 
 修复「隐藏媒体：纯文本摸鱼模式」把飞书皮肤中栏会话头像一起隐藏。
