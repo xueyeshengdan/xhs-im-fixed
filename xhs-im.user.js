@@ -2,7 +2,7 @@
 // @name         小红书 · IM 三合一样式（钉钉 / 飞书 / 企业微信）
 // @namespace    https://github.com/linuxdo-community/xhs-im
 // @author       linuxdo
-// @version      0.1.8
+// @version      0.1.9
 // @description  一套脚本三种 IM 皮肤：钉钉 / 飞书 / 企业微信，把小红书换成三栏 IM 办公聊天壳。只换皮不碰数据：中栏笔记列表（推荐/搜索/频道）＋ 右栏笔记详情与树状评论收成聊天抽屉，点赞/收藏/关注走原生代理。支持纯文本摸鱼模式、深浅色跟随、百家姓脱敏、皮肤一键切换。
 // @match        https://www.xiaohongshu.com/*
 // @match        https://xiaohongshu.com/*
@@ -7147,39 +7147,74 @@ html.im-theme .im-me-btn { cursor: pointer; }
   function isUserId(s) {
     return /^[0-9a-f]{16,32}$/i.test(String(s || "").trim());
   }
-  function openUserProfile(href, userId) {
+  function profileDiag(rec) {
+    try {
+      const k = "xhs-im-profile-diag";
+      const arr = JSON.parse(localStorage.getItem(k) || "[]");
+      const list = Array.isArray(arr) ? arr : [];
+      list.push({ t: Date.now(), ...rec });
+      localStorage.setItem(k, JSON.stringify(list.slice(-12)));
+    } catch {
+    }
+  }
+  // 只用合法 hex 用户 ID 拼主页地址；昵称绝不进 URL。
+  // 优先复用原生评论链接上的 xsec_token，否则退用当前笔记 URL 的 token。
+  function userProfileDest(href, userId) {
     let id = String(userId || "").trim();
-    // handle 可能是中文昵称（评论 DOM 里没有用户链接时会退化成昵称），
-    // 这种值不能拿去拼 /user/profile/<昵称>，否则 SPA 会跳到一个不存在的地址。
     if (!isUserId(id)) {
       const m = String(href || "").match(/(?:user\/profile\/)?([0-9a-f]{16,32})/i);
       id = m ? m[1] : "";
     }
-    if (!id) return false;
-    let dest = `/user/profile/${id}`;
+    if (!id) return "";
+    let token = "";
+    let source = "";
     try {
       const u = new URL(href || "", location.origin);
-      const token = u.searchParams.get("xsec_token") || "";
-      if (token) dest += `?xsec_token=${encodeURIComponent(token)}&xsec_source=${encodeURIComponent(u.searchParams.get("xsec_source") || "pc_feed")}`;
+      token = u.searchParams.get("xsec_token") || "";
+      source = u.searchParams.get("xsec_source") || "";
     } catch {
     }
-    if (location.pathname === `/user/profile/${id}`) return true;
-    const router = findVueRouter();
-    if (router && typeof router.push === "function") {
+    if (!token) {
       try {
-        router.push(dest);
-        return true;
+        const cur = new URL(location.href);
+        token = cur.searchParams.get("xsec_token") || "";
+        source = source || cur.searchParams.get("xsec_source") || "";
       } catch {
       }
     }
-    try {
-      history.pushState({}, "", dest);
-      pageWindow().dispatchEvent(new PopStateEvent("popstate"));
-      return true;
-    } catch {
+    let dest = `/user/profile/${id}`;
+    if (token) dest += `?xsec_token=${encodeURIComponent(token)}&xsec_source=${encodeURIComponent(source || "pc_note")}`;
+    return dest;
+  }
+  // 个人主页一律走真实导航，绝不自己 router.push / pushState + 伪造 popstate：
+  // 那会打乱小红书 SPA 的历史栈，导致「延迟跳转 → 主页空白 → 返回后瀑布流空白，必须刷新」。
+  function goUserProfile(href, userId, nativeLink, name) {
+    const dest = userProfileDest(href, userId);
+    const nativeHref = nativeLink ? String(nativeLink.getAttribute("href") || "") : "";
+    let full = dest;
+    if (/\/user\/profile\//.test(nativeHref)) {
+      try {
+        const u = new URL(nativeHref, location.origin);
+        full = u.pathname + u.search;
+      } catch {
+        full = nativeHref;
+      }
     }
-    location.href = dest;
-    return true;
+    profileDiag({ name: String(name || ""), id: String(userId || ""), profile: String(href || ""), native: !!nativeLink, nativeHref, dest: full, mode: full ? "assign" : nativeLink ? "native-click" : "none" });
+    if (full) {
+      try {
+        pageWindow().location.assign(full);
+      } catch {
+        location.href = full;
+      }
+      return true;
+    }
+    // 没有 href 的 Vue handler 链接：交给站点自己的点击处理，不伪造路由
+    if (nativeLink) {
+      dispatchClick(nativeLink);
+      return true;
+    }
+    return false;
   }
   function navigateSearch(keyword) {
     const dest = `/search_result?keyword=${encodeURIComponent(keyword)}`;
@@ -7575,19 +7610,21 @@ html.im-theme .im-me-btn { cursor: pointer; }
     var _a, _b;
     raw = unwrap(raw);
     if (!raw || typeof raw !== "object") return null;
-    const user = unwrap(raw.userInfo || raw.user) || {};
-    const name = unwrap(user.nickname) || unwrap(user.nickName) || "热心薯友";
+    const user = unwrap(raw.userInfo || raw.user || raw.user_info) || {};
+    const name = unwrap(user.nickname) || unwrap(user.nickName) || unwrap(user.nick_name) || "热心薯友";
     const text = String(unwrap(raw.content) || unwrap(raw.noteText) || "").trim();
     const pics = unwrap(raw.pictures) || unwrap(raw.pictureList) || [];
     const photos = (Array.isArray(pics) ? pics : []).map((p) => typeof p === "string" ? p : (p == null ? void 0 : p.url) || (p == null ? void 0 : p.urlDefault) || "").filter(Boolean);
     if (!text && !photos.length) return null;
-    const uid = String(unwrap(user.userId) || "");
+    const uid = String(unwrap(user.userId) || unwrap(user.user_id) || unwrap(user.id) || unwrap(raw.userId) || unwrap(raw.user_id) || "");
+    const goodUid = isUserId(uid) ? uid : "";
+    const xsec = String(unwrap(user.xsecToken) || unwrap(user.xsec_token) || unwrap(raw.xsecToken) || unwrap(raw.xsec_token) || "");
     const target = repliedTo || unwrap((_b = (_a = raw.targetComment) == null ? void 0 : _a.userInfo) == null ? void 0 : _b.nickname) || "";
     return {
       id: String(unwrap(raw.id) || unwrap(raw.commentId) || Math.random()),
       name,
-      handle: uid || name,
-      profileHref: uid ? `/user/profile/${uid}` : "",
+      handle: goodUid || name,
+      profileHref: goodUid ? `/user/profile/${goodUid}${xsec ? `?xsec_token=${encodeURIComponent(xsec)}&xsec_source=pc_note` : ""}` : "",
       avatar: unwrap(user.image) || unwrap(user.avatar) || "",
       text,
       time: stampOf(raw),
@@ -7795,7 +7832,7 @@ html.im-theme .im-me-btn { cursor: pointer; }
     // 用户名链接常常没有 href（Vue handler 跳转），用户 ID 只存在于评论组件数据里；
     // 丢了 userId 就只能拿昵称去拼主页地址，点了自然进不去。
     const domProfile = item.querySelector('a[href*="/user/profile/"]');
-    const vUid = String(unwrap(vUser.userId) || unwrap(vUser.id) || unwrap(vComp == null ? void 0 : vComp.userId) || "");
+    const vUid = String(unwrap(vUser.userId) || unwrap(vUser.user_id) || unwrap(vUser.id) || unwrap(vComp == null ? void 0 : vComp.userId) || unwrap(vComp == null ? void 0 : vComp.user_id) || "");
     const profileHref = ((domProfile == null ? void 0 : domProfile.getAttribute("href")) || (isUserId(vUid) ? `/user/profile/${vUid}` : "")) || "";
     const userId = ((_d = profileHref.match(/\/user\/profile\/([^/?#]+)/)) == null ? void 0 : _d[1]) || (isUserId(vUid) ? vUid : name);
     return {
@@ -7895,7 +7932,7 @@ html.im-theme .im-me-btn { cursor: pointer; }
     }
     return out;
   }
-  // 统一校准评论的主页信息：openUserProfile 优先用 handle，所以 handle 必须是合法用户 ID，
+  // 统一校准评论的主页信息：主页导航优先用 handle，所以 handle 必须是合法用户 ID，
   // 不能是昵称；profileHref 则用来携带原生链接里的 xsec_token。
   function normalizeReplyProfile(r) {
     if (!r) return r;
@@ -11583,19 +11620,20 @@ ${pin.text || "无"}
     if (!root) return null;
     const id = String(host.dataset.id || "");
     const name = ((host.querySelector(".im-msg-name") || {}).textContent || "").trim();
+    const items = Array.from(root.querySelectorAll(".comment-item, .comment, .reply-item, [id^='comment-'], [data-comment-id]"));
     let item = null;
     if (id) {
-      for (const it of root.querySelectorAll(".comment-item")) {
-        if (it.id === `comment-${id}` || it.id === id || it.getAttribute("data-id") === id) { item = it; break; }
-      }
+      item = items.find((it) => it.id === `comment-${id}` || it.id === id || it.getAttribute("data-id") === id || it.getAttribute("data-comment-id") === id || String(it.id || "").endsWith(`-${id}`)) || null;
     }
     if (!item && name) {
-      for (const it of root.querySelectorAll(".comment-item")) {
-        const a = it.querySelector(".author a.name, a.name, .name");
-        if (a && a.textContent.trim() === name) { item = it; break; }
-      }
+      item = items.find((it) => {
+        const a = it.querySelector(".author a.name, .author-wrapper a.name, a.name, .name");
+        const t = a ? a.textContent.trim() : "";
+        return t === name || t && (name.includes(t) || t.includes(name));
+      }) || null;
     }
-    return item ? item.querySelector('a[href*="/user/profile/"], .author a.name, a.name, .name') : null;
+    if (!item) return null;
+    return item.querySelector('a[href*="/user/profile/"], .author a.name, .author-wrapper a.name, a.name, .name');
   }
   function onMsgClick(e) {
     var _a;
@@ -11743,19 +11781,9 @@ ${pin.text || "无"}
       e.stopPropagation();
       const host = person.closest(".im-msg, .im-thread-pin");
       const nativeLink = nativeCommentAuthorLink(host);
-      const ok = openUserProfile(host == null ? void 0 : host.dataset.profile, host == null ? void 0 : host.dataset.handle);
-      if (!ok) {
-        if (nativeLink) dispatchClick(nativeLink);
-        else toast("未找到用户主页链接");
-        return;
-      }
-      // router.push 是异步的：若 800ms 后仍未落到个人主页，用原生链接再兜一次
-      if (nativeLink && !/^\/user\/profile\//.test(location.pathname)) {
-        window.setTimeout(() => {
-          if (/^\/user\/profile\//.test(location.pathname)) return;
-          if (nativeLink.isConnected) dispatchClick(nativeLink);
-        }, 800);
-      }
+      const name = ((host == null ? void 0 : host.querySelector(".im-msg-name, .im-thread-pin-name")) || {}).textContent || "";
+      const ok = goUserProfile(host == null ? void 0 : host.dataset.profile, host == null ? void 0 : host.dataset.handle, nativeLink, name.trim());
+      if (!ok) toast("未找到用户主页链接");
       return;
     }
     const tool = e.target.closest(".im-msg-tool");
@@ -12654,7 +12682,7 @@ ${pin.text || "无"}
     document.title = `${name} - ${skin.label}`;
   }
   function run() {
-    const version = "0.1.8";
+    const version = "0.1.9";
     console.info(`[xhs-im] v${version} loaded, skin=${currentSkinId()}`);
     installSearchCapture();
     installActionCapture();

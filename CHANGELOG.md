@@ -2,6 +2,16 @@
 
 基线：上游 `czm15053/linuxdo-idea-ui` 的 `xhs/xhs-im.user.js` v0.1.0。
 
+## 0.1.9
+
+修复 0.1.8 实机上的「点评论用户名延迟很久才跳、跳过去主页空白、返回后瀑布流也不显示，必须刷新」。
+
+- 根因：`openUserProfile()` 自行调用 `findVueRouter().push()`，找不到 router 时用 `history.pushState()` + 伪造 `PopStateEvent("popstate")` 操纵小红书 SPA 路由；800ms 后再补一次原生链接点击。这会打乱站点 Vue Router 的历史栈与页面状态：地址栏先变但组件数据没加载（空白主页），返回时 SPA 也不再渲染瀑布流，且补点击带来明显延迟。旧测试把「地址栏变成 /user/profile/...」误判为跳转成功，没覆盖真实渲染。
+- 跳转层：删掉 `openUserProfile()`，改为 `goUserProfile()` —— 一律走真实整页导航 `location.assign()`，完全不碰 SPA 路由和 history。优先复用原生评论链接的完整 `href`（含 `xsec_token` / `xsec_source`），否则用合法 hex 用户 ID 拼 `/user/profile/<id>`，token 退用当前笔记 URL 的值；只有「无 ID 且无 href、仅原生 Vue click handler」时才 `dispatchClick()` 交给站点自己处理。
+- 采集层：`commentFromRaw()` / `parseCommentItem()` 兼容 snake_case 字段（`user_info.user_id`、`user_id`、`xsec_token`）并校验 ID 必须 16–32 位 hex，避免把昵称或非法值拼进 URL；`nativeCommentAuthorLink()` 扩大评论项与用户名元素匹配范围。
+- 诊断：点击时把 `name` / `id` / `profile` / `nativeHref` / `dest` / `mode` 落入站点 `localStorage['xhs-im-profile-diag']`（保留最近 12 条），便于实机定位。
+- 验证：新增 `test-profile-nav.js`，覆盖「假 Vue router 只改 URL 不渲染」「无 router」「原生 href 带 token」「state 用 snake_case userId」「仅有原生 click handler」五种场景，验证真实导航在 ~10ms 内发生且没有 `router.push` / `pushState`。0.1.8 基线 1/5（有 ID 的四种场景全部没有真实导航），0.1.9 为 5/5；既有回归主页链接 3/3、评论 5/5、返回延迟 3/3、滚动 3/3、点赞 9/9、隐藏媒体 3/3 全部通过。
+
 ## 0.1.8
 
 修复「在评论区点用户名（或头像）不能进入个人主页」。
