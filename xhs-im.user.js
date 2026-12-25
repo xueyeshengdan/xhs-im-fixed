@@ -2,7 +2,7 @@
 // @name         小红书 · IM 三合一样式（钉钉 / 飞书 / 企业微信）
 // @namespace    https://github.com/linuxdo-community/xhs-im
 // @author       linuxdo
-// @version      0.1.9
+// @version      0.1.10
 // @description  一套脚本三种 IM 皮肤：钉钉 / 飞书 / 企业微信，把小红书换成三栏 IM 办公聊天壳。只换皮不碰数据：中栏笔记列表（推荐/搜索/频道）＋ 右栏笔记详情与树状评论收成聊天抽屉，点赞/收藏/关注走原生代理。支持纯文本摸鱼模式、深浅色跟随、百家姓脱敏、皮肤一键切换。
 // @match        https://www.xiaohongshu.com/*
 // @match        https://xiaohongshu.com/*
@@ -7186,10 +7186,21 @@ html.im-theme .im-me-btn { cursor: pointer; }
     if (token) dest += `?xsec_token=${encodeURIComponent(token)}&xsec_source=${encodeURIComponent(source || "pc_note")}`;
     return dest;
   }
-  // 个人主页一律走真实导航，绝不自己 router.push / pushState + 伪造 popstate：
-  // 那会打乱小红书 SPA 的历史栈，导致「延迟跳转 → 主页空白 → 返回后瀑布流空白，必须刷新」。
+  // 采集阶段 Vue 组件数据可能还没挂上，点击瞬间再取一次用户 ID，
+  // 这样才能拼出可在新标签页打开的完整 URL。
+  function profileUidFromNative(nativeLink) {
+    if (!nativeLink) return "";
+    const item = nativeLink.closest(".comment-item, .comment, .reply-item, [id^='comment-'], [data-comment-id]");
+    if (!item) return "";
+    const c = vueCommentData(item);
+    const u = (c && unwrap(c.userInfo || c.user || c.user_info)) || {};
+    const id = String(unwrap(u.userId) || unwrap(u.user_id) || unwrap(u.id) || unwrap(c == null ? void 0 : c.userId) || unwrap(c == null ? void 0 : c.user_id) || "");
+    return isUserId(id) ? id : "";
+  }
+  // 个人主页在新标签页打开，当前帖子页完全不动。
+  // 绝不自己 router.push / pushState + 伪造 popstate，那会打乱小红书 SPA 的历史栈。
   function goUserProfile(href, userId, nativeLink, name) {
-    const dest = userProfileDest(href, userId);
+    let dest = userProfileDest(href, userId);
     const nativeHref = nativeLink ? String(nativeLink.getAttribute("href") || "") : "";
     let full = dest;
     if (/\/user\/profile\//.test(nativeHref)) {
@@ -7200,8 +7211,27 @@ html.im-theme .im-me-btn { cursor: pointer; }
         full = nativeHref;
       }
     }
-    profileDiag({ name: String(name || ""), id: String(userId || ""), profile: String(href || ""), native: !!nativeLink, nativeHref, dest: full, mode: full ? "assign" : nativeLink ? "native-click" : "none" });
+    if (!full) {
+      const lateId = profileUidFromNative(nativeLink);
+      if (lateId) full = userProfileDest(href || "", lateId);
+    }
+    const diag = { name: String(name || ""), id: String(userId || ""), profile: String(href || ""), native: !!nativeLink, nativeHref, dest: full, mode: full ? "tab" : nativeLink ? "native-click-current" : "none" };
+    profileDiag(diag);
     if (full) {
+      let opened = null;
+      try {
+        opened = pageWindow().open(full, "_blank");
+      } catch {
+      }
+      if (!opened) {
+        try {
+          opened = window.open(full, "_blank");
+        } catch {
+        }
+      }
+      if (opened) return true;
+      // 弹窗被拦截时降级为当前页整页导航，保证至少能进主页
+      profileDiag({ ...diag, mode: "assign-fallback" });
       try {
         pageWindow().location.assign(full);
       } catch {
@@ -7209,7 +7239,7 @@ html.im-theme .im-me-btn { cursor: pointer; }
       }
       return true;
     }
-    // 没有 href 的 Vue handler 链接：交给站点自己的点击处理，不伪造路由
+    // 既没有 ID 也没有 href，只剩站点自己的 Vue click handler：交回站点处理（会在当前页跳）
     if (nativeLink) {
       dispatchClick(nativeLink);
       return true;
@@ -12682,7 +12712,7 @@ ${pin.text || "无"}
     document.title = `${name} - ${skin.label}`;
   }
   function run() {
-    const version = "0.1.9";
+    const version = "0.1.10";
     console.info(`[xhs-im] v${version} loaded, skin=${currentSkinId()}`);
     installSearchCapture();
     installActionCapture();

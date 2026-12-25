@@ -2,6 +2,15 @@
 
 基线：上游 `czm15053/linuxdo-idea-ui` 的 `xhs/xhs-im.user.js` v0.1.0。
 
+## 0.1.10
+
+点评论用户名/头像时改为**在新标签页打开个人主页**，当前帖子页完全不动（不用再返回、不会丢瀑布流位置）。
+
+- `goUserProfile()` 用 `pageWindow().open(full, "_blank")` 打开主页 URL；弹窗被浏览器拦截时降级为当前页整页导航，保证至少能进主页；全程仍不碰 SPA 路由与 history。
+- 新增 `profileUidFromNative()`：采集阶段 Vue 组件数据可能还没挂上，点击瞬间再从原生评论项的组件数据提一次 `userId`（兼容 `user_id` / `id`），拼出可打开的 URL，减少「只有 Vue click handler、只能在当前页跳」的情况。
+- 诊断 `mode` 取值更新为 `tab` / `assign-fallback` / `native-click-current` / `none`。
+- 验证：更新 `test-profile-nav.js` 与 `test-profile-link.js` 监听 popup，要求当前页仍停在 `/explore/`、恰好 1 个新标签命中主页 URL；新增 N6「点击瞬间才挂上 Vue 用户 ID」场景。0.1.9 基线 1/6（会在当前页跳走），0.1.10 为 6/6；主页链接 3/3、评论 5/5、返回延迟 3/3、滚动 3/3、点赞 9/9、隐藏媒体 3/3 全部通过。
+
 ## 0.1.9
 
 修复 0.1.8 实机上的「点评论用户名延迟很久才跳、跳过去主页空白、返回后瀑布流也不显示，必须刷新」。
