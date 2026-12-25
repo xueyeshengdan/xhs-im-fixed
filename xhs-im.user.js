@@ -2,7 +2,7 @@
 // @name         小红书 · IM 三合一样式（钉钉 / 飞书 / 企业微信）
 // @namespace    https://github.com/linuxdo-community/xhs-im
 // @author       linuxdo
-// @version      0.1.7
+// @version      0.1.8
 // @description  一套脚本三种 IM 皮肤：钉钉 / 飞书 / 企业微信，把小红书换成三栏 IM 办公聊天壳。只换皮不碰数据：中栏笔记列表（推荐/搜索/频道）＋ 右栏笔记详情与树状评论收成聊天抽屉，点赞/收藏/关注走原生代理。支持纯文本摸鱼模式、深浅色跟随、百家姓脱敏、皮肤一键切换。
 // @match        https://www.xiaohongshu.com/*
 // @match        https://xiaohongshu.com/*
@@ -7144,20 +7144,25 @@ html.im-theme .im-me-btn { cursor: pointer; }
     if ((_a = root.matches) == null ? void 0 : _a.call(root, 'a[href*="/user/profile/"]')) return root.getAttribute("href") || "";
     return ((_c = (_b = root.querySelector) == null ? void 0 : _b.call(root, 'a[href*="/user/profile/"]')) == null ? void 0 : _c.getAttribute("href")) || "";
   }
+  function isUserId(s) {
+    return /^[0-9a-f]{16,32}$/i.test(String(s || "").trim());
+  }
   function openUserProfile(href, userId) {
     let id = String(userId || "").trim();
-    if (!id) {
+    // handle 可能是中文昵称（评论 DOM 里没有用户链接时会退化成昵称），
+    // 这种值不能拿去拼 /user/profile/<昵称>，否则 SPA 会跳到一个不存在的地址。
+    if (!isUserId(id)) {
       const m = String(href || "").match(/(?:user\/profile\/)?([0-9a-f]{16,32})/i);
       id = m ? m[1] : "";
     }
     if (!id) return false;
-    let token = "";
+    let dest = `/user/profile/${id}`;
     try {
       const u = new URL(href || "", location.origin);
-      token = u.searchParams.get("xsec_token") || "";
+      const token = u.searchParams.get("xsec_token") || "";
+      if (token) dest += `?xsec_token=${encodeURIComponent(token)}&xsec_source=${encodeURIComponent(u.searchParams.get("xsec_source") || "pc_feed")}`;
     } catch {
     }
-    const dest = `/user/profile/${id}${token ? `?xsec_token=${encodeURIComponent(token)}&xsec_source=pc_feed` : ""}`;
     if (location.pathname === `/user/profile/${id}`) return true;
     const router = findVueRouter();
     if (router && typeof router.push === "function") {
@@ -7787,8 +7792,12 @@ html.im-theme .im-me-btn { cursor: pointer; }
     });
     if (!text && !photos.length) return null;
     const target = repliedTo || replyTargetFromAuthor(item);
-    const profileHref = ((_c = item.querySelector('a[href*="/user/profile/"]')) == null ? void 0 : _c.getAttribute("href")) || "";
-    const userId = ((_d = profileHref.match(/\/user\/profile\/([^/?#]+)/)) == null ? void 0 : _d[1]) || name;
+    // 用户名链接常常没有 href（Vue handler 跳转），用户 ID 只存在于评论组件数据里；
+    // 丢了 userId 就只能拿昵称去拼主页地址，点了自然进不去。
+    const domProfile = item.querySelector('a[href*="/user/profile/"]');
+    const vUid = String(unwrap(vUser.userId) || unwrap(vUser.id) || unwrap(vComp == null ? void 0 : vComp.userId) || "");
+    const profileHref = ((domProfile == null ? void 0 : domProfile.getAttribute("href")) || (isUserId(vUid) ? `/user/profile/${vUid}` : "")) || "";
+    const userId = ((_d = profileHref.match(/\/user\/profile\/([^/?#]+)/)) == null ? void 0 : _d[1]) || (isUserId(vUid) ? vUid : name);
     return {
       id: rawId.replace(/^comment-/, "") || String(Math.random()),
       name,
@@ -7886,6 +7895,18 @@ html.im-theme .im-me-btn { cursor: pointer; }
     }
     return out;
   }
+  // 统一校准评论的主页信息：openUserProfile 优先用 handle，所以 handle 必须是合法用户 ID，
+  // 不能是昵称；profileHref 则用来携带原生链接里的 xsec_token。
+  function normalizeReplyProfile(r) {
+    if (!r) return r;
+    let href = String(r.profileHref || "");
+    let id = (href.match(/\/user\/profile\/([0-9a-f]{16,32})/i) || [])[1] || "";
+    if (!id && isUserId(r.handle)) id = String(r.handle).trim();
+    if (!id) return r;
+    if (!href) { href = `/user/profile/${id}`; r.profileHref = href; }
+    if (!isUserId(r.handle)) r.handle = id;
+    return r;
+  }
   function collectNoteComments(noteId, container = noteContainer()) {
     const fromDom = harvestNoteComments(container);
     const fromState = harvestCommentsFromState(noteId);
@@ -7898,16 +7919,20 @@ html.im-theme .im-me-btn { cursor: pointer; }
       const k = c.id && !c.id.startsWith("0.") ? c.id : `${c.name}|${c.text}`;
       if (map.has(k)) {
         const existing = map.get(k);
+        // fromDom 通常没有 profileHref / 只有昵称 handle，不能把 fromState 里的真实用户 ID 覆盖掉
+        const handle = isUserId(c.handle) ? c.handle : isUserId(existing.handle) ? existing.handle : c.handle || existing.handle;
         map.set(k, {
           ...existing,
           ...c,
-          avatar: c.avatar || existing.avatar || ""
+          avatar: c.avatar || existing.avatar || "",
+          profileHref: c.profileHref || existing.profileHref || "",
+          handle
         });
       } else {
         map.set(k, c);
       }
     }
-    return Array.from(map.values());
+    return Array.from(map.values()).map(normalizeReplyProfile);
   }
   function kickCommentScroller() {
     const c = noteContainer();
@@ -10976,7 +11001,8 @@ ${pin.text || "无"}
       const updated = { ...r };
       for (const field of Object.keys(n)) {
         const v = n[field];
-        if (v !== void 0 && v !== null) updated[field] = v;
+        // 后续批次若没采集到用户 ID / 头像，不要用空值擦掉已有值（否则点用户名又进不去主页）
+        if (v !== void 0 && v !== null && !(v === "" && updated[field])) updated[field] = v;
       }
       return updated;
     });
@@ -11170,7 +11196,7 @@ ${pin.text || "无"}
         threadRun = 0;
       }
       if (threadRun > 0) t.threadIdx = threadRun + 1;
-      html += msgHtml(t, true);
+      html += msgHtml(normalizeReplyProfile(t), true);
       prevT = t;
     }
     if (!(detail.replies || []).length) {
@@ -11550,6 +11576,27 @@ ${pin.text || "无"}
       btn.insertAdjacentHTML("afterbegin", wasBm ? ICONS.bookmarkFill : ICONS.bookmark);
     }
   }
+  // 评论脚本里拿不到用户 ID 时，直接复用原生评论区那条用户名链接（可能带 Vue 点击处理或 xsec_token）。
+  function nativeCommentAuthorLink(host) {
+    if (!host || !host.classList.contains("im-msg")) return null;
+    const root = noteContainer();
+    if (!root) return null;
+    const id = String(host.dataset.id || "");
+    const name = ((host.querySelector(".im-msg-name") || {}).textContent || "").trim();
+    let item = null;
+    if (id) {
+      for (const it of root.querySelectorAll(".comment-item")) {
+        if (it.id === `comment-${id}` || it.id === id || it.getAttribute("data-id") === id) { item = it; break; }
+      }
+    }
+    if (!item && name) {
+      for (const it of root.querySelectorAll(".comment-item")) {
+        const a = it.querySelector(".author a.name, a.name, .name");
+        if (a && a.textContent.trim() === name) { item = it; break; }
+      }
+    }
+    return item ? item.querySelector('a[href*="/user/profile/"], .author a.name, a.name, .name') : null;
+  }
   function onMsgClick(e) {
     var _a;
     const profTab = e.target.closest(".im-profile-tab-btn");
@@ -11692,9 +11739,23 @@ ${pin.text || "无"}
     }
     const person = e.target.closest(".im-msg-avatar, .im-msg-name, .im-thread-pin-avatar, .im-thread-pin-name");
     if (person) {
+      e.preventDefault();
+      e.stopPropagation();
       const host = person.closest(".im-msg, .im-thread-pin");
+      const nativeLink = nativeCommentAuthorLink(host);
       const ok = openUserProfile(host == null ? void 0 : host.dataset.profile, host == null ? void 0 : host.dataset.handle);
-      if (!ok) toast("未找到用户主页链接");
+      if (!ok) {
+        if (nativeLink) dispatchClick(nativeLink);
+        else toast("未找到用户主页链接");
+        return;
+      }
+      // router.push 是异步的：若 800ms 后仍未落到个人主页，用原生链接再兜一次
+      if (nativeLink && !/^\/user\/profile\//.test(location.pathname)) {
+        window.setTimeout(() => {
+          if (/^\/user\/profile\//.test(location.pathname)) return;
+          if (nativeLink.isConnected) dispatchClick(nativeLink);
+        }, 800);
+      }
       return;
     }
     const tool = e.target.closest(".im-msg-tool");
@@ -12593,7 +12654,7 @@ ${pin.text || "无"}
     document.title = `${name} - ${skin.label}`;
   }
   function run() {
-    const version = "0.1.7";
+    const version = "0.1.8";
     console.info(`[xhs-im] v${version} loaded, skin=${currentSkinId()}`);
     installSearchCapture();
     installActionCapture();

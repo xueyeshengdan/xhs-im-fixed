@@ -2,6 +2,16 @@
 
 基线：上游 `czm15053/linuxdo-idea-ui` 的 `xhs/xhs-im.user.js` v0.1.0。
 
+## 0.1.8
+
+修复「在评论区点用户名（或头像）不能进入个人主页」。
+
+- 根因：评论采集 `parseCommentItem()` 只从 `a[href*="/user/profile/"]` 取用户 ID；小红书评论区的用户名常是无有效 href 的 Vue handler，ID 只存在于组件数据（`__vueParentComponent` 的 `comment.userInfo.userId`）。于是 `profileHref = ""`、`handle` 退化成中文昵称，渲染出的 `data-profile=""` / `data-handle="评论者0"` 让 `openUserProfile()` 拼出 `/user/profile/评论者0` 这类无效地址。另外 `collectNoteComments()` 里 fromDom 会覆盖 fromState，把 state 里已有的真实 `profileHref` 擦成空值；`mergeRepliesStable()` 也会用后续批次的空值擦掉旧字段。
+- 采集层：`parseCommentItem()` 增加从 Vue 评论数据提取 `userId`，生成 `profileHref` 与合法 `handle`；`normalizeReplyProfile()` 统一校准（有 ID 就补 `profileHref`，`handle` 是昵称就换成 ID），在 `collectNoteComments()` 与 `renderDetailThread()` 两处生效；`collectNoteComments()` 合并时保留 fromState 的用户 ID，`mergeRepliesStable()` 不再用空字符串覆盖已有非空字段。
+- 跳转层：`openUserProfile()` 用 `isUserId()` 校验 ID（16–32 位 hex），昵称不再被拼进 URL；`xsec_source` 改为沿用原生链接的值（如 `pc_note`）而非固定 `pc_feed`。
+- 兜底：新增 `nativeCommentAuthorLink()`，按评论 id / 昵称找到原生评论区的用户名链接；`openUserProfile()` 失败时（或 router.push 800ms 后仍未落到个人主页）直接复用原生链接的点击行为，交给站点自己的 Vue 路由处理。
+- 验证：新增 `test-profile-link.js`，构造「原生用户名无有效 href + Vue 组件数据带 userId」「只有原生 Vue click handler」「原生链接带 xsec_token」三种场景。0.1.7 基线 1/3（前两种都跳到 `/user/profile/评论者0`），0.1.8 为 3/3；既有回归评论 5/5、滚动 3/3、返回延迟 3/3、点赞 9/9、隐藏媒体 3/3 全部通过。
+
 ## 0.1.7
 
 修复「从帖子返回瀑布流时先跳到顶部、过一会才跳回进入前位置」的延迟与可见跳变。
